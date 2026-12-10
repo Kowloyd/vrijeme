@@ -25,7 +25,7 @@ jobs:
             os: windows-latest
             slug: windows-x64
           - name: macOS
-            os: macos-latest        # Apple Silicon runner, build je Universal (arm64 + x86_64)
+            os: macos-15            # Apple Silicon runner, build je Universal (arm64 + x86_64)
             slug: macos-universal
           - name: Linux
             os: ubuntu-22.04        # starija glibc -> radi na vise distribucija
