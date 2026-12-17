@@ -115,13 +115,15 @@ jobs:
             macOS)   ZIP=pluginval_macOS.zip;   PV=./pluginval.app/Contents/MacOS/pluginval; RUN="" ;;
             Windows) ZIP=pluginval_Windows.zip; PV=./pluginval.exe;                          RUN="" ;;
           esac
+          set +e
           curl -sSL -o pv.zip "https://github.com/Tracktion/pluginval/releases/latest/download/$ZIP"
-          unzip -q -o pv.zip
+          if [ "$RUNNER_OS" == "Windows" ]; then 7z x -y pv.zip > /dev/null; else unzip -q -o pv.zip; fi
           $PV --strictness-level 5 --validate-in-process \
                 --validate "dist/VRIJEME-${{ matrix.slug }}/VRIJEME.vst3" > "reports/pluginval-${{ matrix.slug }}.txt" 2>&1
           code=$?
           tail -n 20 "reports/pluginval-${{ matrix.slug }}.txt"
-          grep -iE "FAILED|!!!|error" "reports/pluginval-${{ matrix.slug }}.txt" | head -20 | while read -r line; do echo "::error title=pluginval ${{ matrix.slug }}::$line"; done
+          grep -iE "FAILED|!!!|error|Starting test|\*\*\*" "reports/pluginval-${{ matrix.slug }}.txt" | grep -ivE "Starting test" | head -25 | while read -r line; do echo "::error title=pluginval ${{ matrix.slug }}::$line"; done
+          grep -B2 -A12 -iE "FAILED|!!!" "reports/pluginval-${{ matrix.slug }}.txt" | head -40 | while read -r line; do echo "::warning title=pluginval ctx ${{ matrix.slug }}::$line"; done
           echo "::notice title=pluginval ${{ matrix.slug }}::exit code $code"
           exit $code
 
@@ -131,6 +133,7 @@ jobs:
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           cp -R "dist/VRIJEME-${{ matrix.slug }}/VRIJEME.component" ~/Library/Audio/Plug-Ins/Components/
+          set +e
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 3
           auval -a | grep -i "Vrjm" || true
