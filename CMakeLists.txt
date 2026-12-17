@@ -35,7 +35,7 @@ juce_add_plugin(Vrijeme
     FORMATS                   VST3 AU Standalone
     IS_SYNTH                  FALSE
     NEEDS_MIDI_INPUT          TRUE
-    NEEDS_MIDI_OUTPUT         FALSE
+    NEEDS_MIDI_OUTPUT         TRUE
     IS_MIDI_EFFECT            FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD   FALSE
@@ -45,16 +45,18 @@ juce_add_plugin(Vrijeme
 
 target_sources(Vrijeme PRIVATE
     Source/PluginProcessor.cpp
-    Source/PluginEditor.cpp)
+    Source/PluginEditor.cpp
+    Source/PresetManager.cpp)
 
 target_include_directories(Vrijeme PRIVATE Source)
 
 # ---------------------------------------------------------------------------
-# Resursi: Syne font (uvijek) + logo (Resources/logo.png / .svg / .jpg)
+# Resursi: Montserrat font (uvijek) + logo (Resources/logo.png / .svg / .jpg)
 # ---------------------------------------------------------------------------
 set(VRIJEME_RESOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Syne-Bold.ttf"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Syne-ExtraBold.ttf")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Montserrat-Regular.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Montserrat-SemiBold.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Montserrat-ExtraBold.ttf")
 
 set(VRIJEME_LOGO "")
 foreach(ext png svg jpg jpeg)
@@ -92,3 +94,27 @@ target_link_libraries(Vrijeme
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# ---------------------------------------------------------------------------
+# Automatski testovi (cmake -DVRIJEME_BUILD_TESTS=ON), pokrecu se i u CI-ju
+# ---------------------------------------------------------------------------
+option(VRIJEME_BUILD_TESTS "Build VrijemeTests verification app" OFF)
+if(VRIJEME_BUILD_TESTS)
+    juce_add_console_app(VrijemeTests PRODUCT_NAME "VrijemeTests")
+    target_sources(VrijemeTests PRIVATE
+        tests/PluginTests.cpp
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp
+        Source/PresetManager.cpp)
+    target_include_directories(VrijemeTests PRIVATE Source)
+    target_compile_definitions(VrijemeTests PRIVATE
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 VRIJEME_HAS_LOGO=1 JUCE_MODAL_LOOPS_PERMITTED=1)
+    if(MSVC)
+        target_compile_options(VrijemeTests PRIVATE /utf-8)
+    endif()
+    target_link_libraries(VrijemeTests PRIVATE
+        VrijemeAssets
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+endif()

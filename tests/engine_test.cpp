@@ -125,6 +125,70 @@ int main()
         CHECK (ok, "agresivna automatika svih parametara: stabilno");
     }
 
+    // TAPE STOP: usporava do tisine za stopTime, pa se vraca; bez klikova
+    {
+        TensorEngine t; t.prepare (sr);
+        TensorEngine::Params p; p.stopTimeSec = 0.5f; p.lengthSec = 4.7f;
+        const int B = 64; std::vector<float> l (B), r (B), ol (B), orr (B);
+        double ph = 0; double maxStep = 0; float prev = 0; bool first = true;
+        double rmsStopped = 0; int nStopped = 0; double rmsBack = 0; int nBack = 0;
+        for (int blk = 0; blk < (int) (sr * 3.0) / B; ++blk)
+        {
+            const double tt = blk * B / sr;
+            p.tapeStop = tt > 1.0 && tt < 2.0;
+            t.setParams (p);
+            for (int i = 0; i < B; ++i, ph += 1) { l[i] = r[i] = (float) (0.5 * std::sin (2 * M_PI * 220 * ph / sr)); }
+            t.process (l.data(), r.data(), ol.data(), orr.data(), B);
+            for (int i = 0; i < B; ++i)
+            {
+                if (! first) maxStep = std::max (maxStep, (double) std::abs (ol[i] - prev));
+                prev = ol[i]; first = false;
+                if (tt > 1.6 && tt < 2.0) { rmsStopped += ol[i] * ol[i]; ++nStopped; }
+                if (tt > 2.6) { rmsBack += ol[i] * ol[i]; ++nBack; }
+            }
+        }
+        rmsStopped = std::sqrt (rmsStopped / nStopped); rmsBack = std::sqrt (rmsBack / nBack);
+        char msg[160]; std::snprintf (msg, sizeof msg, "tape stop: stoji rms %.4f, nazad rms %.3f, maxStep %.4f", rmsStopped, rmsBack, maxStep);
+        CHECK (rmsStopped < 0.001 && rmsBack > 0.3 && maxStep < 0.03, msg);
+    }
+
+    // SYNC RESTART: neutralno -> identicno ulazu i uz restart svakih 100 ms; uz speed 0.5 bez klikova
+    for (float spd : { 1.0f, 0.5f, -1.0f })
+    {
+        TensorEngine t; t.prepare (sr);
+        TensorEngine::Params p; p.speed = spd; p.externalClock = true; p.lengthSec = 0.25f;
+        t.setParams (p);
+        const int N = (int) sr * 3, every = (int) (sr * 0.1);
+        std::vector<float> l (N), ol (N), orr (N);
+        for (int i = 0; i < N; ++i) l[i] = (float) (0.5 * std::sin (2 * M_PI * 220 * i / sr));
+        for (int s0 = 0; s0 < N; s0 += every)
+        {
+            t.syncRestart();
+            t.process (&l[s0], &l[s0], &ol[s0], &orr[s0], std::min (every, N - s0));
+        }
+        double maxStep = 0, err = 0, peak = 0;
+        for (int i = (int) sr; i < N; ++i)
+        {
+            maxStep = std::max (maxStep, (double) std::abs (ol[i] - ol[i - 1]));
+            err = std::max (err, (double) std::abs (ol[i] - l[i - 7]));
+            peak = std::max (peak, (double) std::abs (ol[i]));
+        }
+        char msg[160]; std::snprintf (msg, sizeof msg, "sync restart speed %.1f: maxStep %.4f peak %.3f%s", spd, maxStep, peak,
+                                      spd == 1.0f ? (err < 1e-4 ? " (bit-tacno)" : " (NIJE tacno)") : "");
+        CHECK (maxStep < 0.06 && peak < 0.75 && (spd != 1.0f || err < 1e-4), msg);
+    }
+
+    // MONO: R == L i pola posla
+    {
+        TensorEngine t; t.prepare (sr);
+        TensorEngine::Params p; p.mono = true; p.pitchSemis = 5; t.setParams (p);
+        std::vector<float> l (4800), r (4800), ol (4800), orr (4800);
+        for (int i = 0; i < 4800; ++i) { l[i] = (float) std::sin (i * 0.05); r[i] = l[i]; }
+        t.process (l.data(), r.data(), ol.data(), orr.data(), 4800);
+        bool same = true; for (int i = 0; i < 4800; ++i) same &= ol[i] == orr[i];
+        CHECK (same, "mono: lijevi i desni izlaz identicni");
+    }
+
     // CPU
     {
         TensorEngine::Params p; p.pitchSemis = 7; p.stretch = 2; p.random = 0.5f;

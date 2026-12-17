@@ -40,7 +40,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libjack-jackd2-dev libx11-dev libxrandr-dev libxinerama-dev \
-            libxcursor-dev libxext-dev libfreetype6-dev libfontconfig1-dev ninja-build
+            libxcursor-dev libxext-dev libfreetype6-dev libfontconfig1-dev ninja-build xvfb
 
       - name: Keš JUCE-a
         uses: actions/cache@v4
@@ -53,15 +53,24 @@ jobs:
         run: |
           cmake --version
           if [ "$RUNNER_OS" == "Windows" ]; then
-            cmake -B build -A x64      # najnoviji Visual Studio na runneru
+            cmake -B build -A x64 -DVRIJEME_BUILD_TESTS=ON      # najnoviji Visual Studio na runneru
           elif [ "$RUNNER_OS" == "macOS" ]; then
-            cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+            cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DVRIJEME_BUILD_TESTS=ON
           else
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVRIJEME_BUILD_TESTS=ON
           fi
 
       - name: Build
         run: cmake --build build --config Release --parallel 4
+
+      # ---- automatska verifikacija (DSP, parametri, GUI veze, preseti, stanje, MIDI, sync, mono/stereo)
+      - name: Testovi (VrijemeTests)
+        shell: bash
+        run: |
+          mkdir -p reports
+          T=build/VrijemeTests_artefacts/Release/VrijemeTests
+          [ -f "$T.exe" ] && T="$T.exe"
+          "$T" "reports/VERIFICATION_REPORT-${{ matrix.slug }}.md"
 
       - name: Pakovanje
         shell: bash
@@ -87,7 +96,35 @@ jobs:
           for b in VRIJEME.vst3 VRIJEME.component VRIJEME.app; do
             codesign --force --deep --sign - "$b"
           done
-          lipo -info VRIJEME.vst3/Contents/MacOS/VRIJEME
+          lipo -info VRIJEME.vst3/Contents/MacOS/VRIJEME | tee -a ../../reports/architectures-${{ matrix.slug }}.txt
+          lipo -info VRIJEME.component/Contents/MacOS/VRIJEME | tee -a ../../reports/architectures-${{ matrix.slug }}.txt
+
+      # ---- pluginval (Tracktion): nezavisna validacija VST3 kao u pravom hostu
+      - name: pluginval (VST3, strictness 5)
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   ZIP=pluginval_Linux.zip;   PV="xvfb-run -a ./pluginval";                RUN="" ;;
+            macOS)   ZIP=pluginval_macOS.zip;   PV=./pluginval.app/Contents/MacOS/pluginval; RUN="" ;;
+            Windows) ZIP=pluginval_Windows.zip; PV=./pluginval.exe;                          RUN="" ;;
+          esac
+          curl -sSL -o pv.zip "https://github.com/Tracktion/pluginval/releases/latest/download/$ZIP"
+          unzip -q -o pv.zip
+          $PV --strictness-level 5 --validate-in-process \
+                --validate "dist/VRIJEME-${{ matrix.slug }}/VRIJEME.vst3" 2>&1 | tee "reports/pluginval-${{ matrix.slug }}.txt"
+          exit ${PIPESTATUS[0]}
+
+      # ---- auval: Apple-ov validator Audio Unit-a (isti koji koristi Logic Pro)
+      - name: auval (AU)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "dist/VRIJEME-${{ matrix.slug }}/VRIJEME.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i "Vrjm" || true
+          auval -strict -v aumf Vrjm Fyo3 2>&1 | tee "reports/auval-${{ matrix.slug }}.txt"
+          exit ${PIPESTATUS[0]}
 
       - name: Zip
         shell: bash
@@ -103,6 +140,12 @@ jobs:
         with:
           name: VRIJEME-${{ matrix.slug }}
           path: dist/VRIJEME-${{ matrix.slug }}.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-${{ matrix.slug }}
+          path: reports/
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

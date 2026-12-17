@@ -42,6 +42,10 @@ public:
         float random     = 0.0f;   // 0 .. 1
         int   direction  = Forward;
         bool  hold       = false;
+        bool  tapeStop   = false;  // true = traka usporava do stopa, false = ponovo ubrzava
+        float stopTimeSec = 0.8f;  // trajanje usporavanja / ubrzavanja
+        bool  mono       = false;  // racuna samo jedan kanal (pola CPU-a)
+        bool  externalClock = false; // segmente restartuje host tempo (syncRestart), ne interni brojac
     };
 
     static constexpr double kBufferSeconds = 6.0;
@@ -90,7 +94,7 @@ public:
         forceRestart = true;
         curScan = 1.0;
         for (auto& g : grains) g = Grain{};
-        slot = 0;
+        stopR = target.tapeStop ? 1.0f : 0.0f;
         speedS = target.speed;
         stretchS = target.stretch;
         clearRandomEvents();
@@ -111,6 +115,27 @@ public:
         // hopCounter se NE resetuje: raspored grainova mora ostati 50% preklopljen (suma prozora = 1)
     }
 
+    /** Restart TACNO na ovom uzorku (tempo sync). Aktivni grainovi se pretapaju (cos^2) u novi
+        grain (sin^2) tokom jednog hop-a, tako da suma prozora ostaje tacno 1 -> bez klika. */
+    void syncRestart()
+    {
+        if (stopR > 0.0f) return;                 // tokom tape stopa traka ne skace
+
+        for (auto& g : grains)
+        {
+            if (! g.active) continue;
+            const float w = g.released ? g.relW0 * (1.0f - window[(size_t) g.relAge]) : window[(size_t) g.age];
+            g.released = true;
+            g.relW0 = w;
+            g.relAge = 0;
+        }
+
+        if (held) H = (sgn > 0) ? (double) loopStart : (double) (loopStart + loopLen - 1);
+        else      { forceRestart = true; syncForced = true; }
+        stutterRepeats = 0;
+        hopCounter = 0;                           // novi grain krece odmah
+    }
+
     /** Pun obracun. in/out mogu biti isti baferi. */
     void process (const float* inL, const float* inR, float* outL, float* outR, int numSamples)
     {
@@ -120,6 +145,13 @@ public:
         {
             speedS   += (target.speed   - speedS)   * smoothCoef;
             stretchS += (target.stretch - stretchS) * smoothCoef;
+
+            // tape stop / start rampa (smoothstep -> bez trzaja na pocetku i kraju)
+            {
+                const float step = 1.0f / std::max (1.0f, target.stopTimeSec * (float) sr);
+                stopR = target.tapeStop ? std::min (1.0f, stopR + step) : std::max (0.0f, stopR - step);
+                stopMul = 1.0f - stopR * stopR * (3.0f - 2.0f * stopR);
+            }
 
             if (! held)
             {
@@ -137,14 +169,15 @@ public:
             --hopCounter;
 
             float yl = 0.0f, yr = 0.0f;
+            const bool mono = target.mono;
             for (auto& g : grains)
-                if (g.age < grainLen)
-                    renderGrain (g, yl, yr);
+                if (g.active)
+                    renderGrain (g, yl, yr, mono);
 
-            // "tape stop": kad se traka zaustavlja, i ton nestaje
-            const float stopGain = std::min (1.0f, std::abs (speedS) * 4.0f);
+            // traka koja stoji ne svira (i SPEED = 0 i tape stop)
+            const float stopGain = std::min (1.0f, std::abs (speedS * stopMul) * 4.0f);
             outL[n] = yl * stopGain;
-            outR[n] = yr * stopGain;
+            outR[n] = (mono ? yl : yr) * stopGain;
 
             advanceHead();
         }
@@ -165,12 +198,26 @@ public:
         recorded += numSamples;
         speedS = target.speed;
         stretchS = target.stretch;
-        for (auto& g : grains) g.age = grainLen;
+        stopR = target.tapeStop ? 1.0f : 0.0f;
+        for (auto& g : grains) g.active = false;
         forceRestart = true;
         hopCounter = 0;
     }
 
     bool isHeld() const noexcept           { return held; }
+
+    /** Polozaj glave unutar petlje (HOLD) ili segmenta (LIVE), 0..1 - za prikaz u GUI-ju. */
+    float getPlayPhase() const noexcept
+    {
+        if (held)
+            return (float) std::clamp ((H - (double) loopStart) / (double) loopLen, 0.0, 1.0);
+        return segLen > 0 ? (float) std::clamp ((double) segElapsed / (double) segLen, 0.0, 1.0) : 0.0f;
+    }
+
+    /** Stvarna duzina petlje/segmenta u sekundama. */
+    float getLoopSeconds() const noexcept  { return (float) ((held ? (double) loopLen : (double) segLen) / sr); }
+    /** 1 = traka ide normalno, 0 = potpuno zaustavljena (tape stop). */
+    float getTapeSpeed() const noexcept    { return stopMul; }
     int  getGrainLength() const noexcept   { return grainLen; }
     int64_t getBufferSize() const noexcept { return size; }
 
@@ -178,9 +225,13 @@ private:
     struct Grain
     {
         double pos = 0.0, inc = 1.0;
-        int age = 1 << 30;
+        int age = 0;
         float gain = 1.0f;
         bool looped = false;
+        bool active = false;
+        bool released = false;   // pretapanje nakon syncRestart()
+        int relAge = 0;
+        float relW0 = 0.0f;
     };
 
     // ------------------------------------------------------------------ helpers
@@ -208,7 +259,7 @@ private:
         return i;
     }
 
-    inline void renderGrain (Grain& g, float& yl, float& yr) noexcept
+    inline void renderGrain (Grain& g, float& yl, float& yr, bool mono) noexcept
     {
         const double fl = std::floor (g.pos);
         const auto i0 = (int64_t) fl;
@@ -219,14 +270,19 @@ private:
         const auto c = (size_t) (mapIndex (i0 + 1, g.looped) & mask);
         const auto d = (size_t) (mapIndex (i0 + 2, g.looped) & mask);
 
-        const float w = window[(size_t) g.age] * g.gain;
+        const float w = (g.released ? g.relW0 * (1.0f - window[(size_t) g.relAge]) : window[(size_t) g.age]) * g.gain;
         const float* L = buf[0].data();
-        const float* R = buf[1].data();
         yl += w * hermite (L[a], L[b], L[c], L[d], t);
-        yr += w * hermite (R[a], R[b], R[c], R[d], t);
+        if (! mono)
+        {
+            const float* R = buf[1].data();
+            yr += w * hermite (R[a], R[b], R[c], R[d], t);
+        }
 
         g.pos += g.inc;
         ++g.age;
+        if (g.released) { if (++g.relAge >= hop) g.active = false; }
+        else if (g.age >= grainLen) g.active = false;
     }
 
     inline double marginFor (double inc) const noexcept { return std::max (0.0, inc - 1.0) * grainLen + 8.0; }
@@ -327,7 +383,7 @@ private:
         {
             const double dir = (double) sgn * (revHops > 0 ? -1.0 : 1.0);
             const double ratio = std::exp2 ((target.pitchSemis + transpose + randPitch) / 12.0);
-            const double sp = (double) speedS;
+            const double sp = (double) speedS * (double) stopMul;
             scan = dir * sp / std::max (0.25, (double) stretchS);
             inc  = std::clamp (dir * sp * ratio, -4.0, 4.0);
         };
@@ -338,18 +394,21 @@ private:
         if (! held)
         {
             const double d = (double) W - H;
+            // vremenski restart samo kad traka ide normalno i kad tempo nije spoljni sat
+            const bool timeUp = stopR <= 0.0f && ! target.externalClock && segElapsed >= segLen;
             const bool stale = forceRestart
-                            || segElapsed >= segLen
+                            || timeUp
                             || d < marginFor (inc)
                             || d > (double) size - backFor (inc);
             if (stale)
             {
-                if (target.direction == Alternate && ! forceRestart)
+                if (target.direction == Alternate && (! forceRestart || syncForced))
                 {
                     sgn = -sgn;
                     computeRates (scan, inc);
                 }
                 restartSegment (scan, inc);
+                syncForced = false;
                 stutterRepeats = 0;
             }
         }
@@ -371,8 +430,13 @@ private:
 
         curScan = scan;
 
-        Grain& g = grains[(size_t) slot];
-        slot ^= 1;
+        Grain* free = &grains[0];
+        for (auto& cand : grains)
+            if (! cand.active) { free = &cand; break; }
+        Grain& g = *free;
+        g.active = true;
+        g.released = false;
+        g.relAge = 0;
         g.pos = H;
         g.inc = inc;
         g.age = 0;
@@ -489,8 +553,9 @@ private:
     bool held = false;
     int64_t loopStart = 0, loopLen = 1;
 
-    Grain grains[2];
-    int slot = 0;
+    Grain grains[4];   // 2 u radu + do 2 koja se pretapaju nakon syncRestart()
+    float stopR = 0.0f, stopMul = 1.0f;
+    bool syncForced = false;
 
     Params target;
     float speedS = 1.0f, stretchS = 1.0f, smoothCoef = 0.001f;
