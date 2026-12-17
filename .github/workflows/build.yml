@@ -70,7 +70,14 @@ jobs:
           mkdir -p reports
           T=build/VrijemeTests_artefacts/Release/VrijemeTests
           [ -f "$T.exe" ] && T="$T.exe"
-          "$T" "reports/VERIFICATION_REPORT-${{ matrix.slug }}.md"
+          set +e
+          "$T" "reports/VERIFICATION_REPORT-${{ matrix.slug }}.md" > reports/tests-${{ matrix.slug }}.txt 2>&1
+          code=$?
+          tail -n 3 reports/tests-${{ matrix.slug }}.txt
+          # svaki pao test kao anotacija (vidljiva u pregledu builda)
+          grep -E "^(FAIL|SKIP)" reports/tests-${{ matrix.slug }}.txt | while read -r line; do echo "::warning title=VrijemeTests ${{ matrix.slug }}::$line"; done
+          grep -E "^FAIL" reports/tests-${{ matrix.slug }}.txt | while read -r line; do echo "::error title=VrijemeTests ${{ matrix.slug }}::$line"; done
+          exit $code
 
       - name: Pakovanje
         shell: bash
@@ -111,8 +118,12 @@ jobs:
           curl -sSL -o pv.zip "https://github.com/Tracktion/pluginval/releases/latest/download/$ZIP"
           unzip -q -o pv.zip
           $PV --strictness-level 5 --validate-in-process \
-                --validate "dist/VRIJEME-${{ matrix.slug }}/VRIJEME.vst3" 2>&1 | tee "reports/pluginval-${{ matrix.slug }}.txt"
-          exit ${PIPESTATUS[0]}
+                --validate "dist/VRIJEME-${{ matrix.slug }}/VRIJEME.vst3" > "reports/pluginval-${{ matrix.slug }}.txt" 2>&1
+          code=$?
+          tail -n 20 "reports/pluginval-${{ matrix.slug }}.txt"
+          grep -iE "FAILED|!!!|error" "reports/pluginval-${{ matrix.slug }}.txt" | head -20 | while read -r line; do echo "::error title=pluginval ${{ matrix.slug }}::$line"; done
+          echo "::notice title=pluginval ${{ matrix.slug }}::exit code $code"
+          exit $code
 
       # ---- auval: Apple-ov validator Audio Unit-a (isti koji koristi Logic Pro)
       - name: auval (AU)
@@ -123,8 +134,12 @@ jobs:
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           sleep 3
           auval -a | grep -i "Vrjm" || true
-          auval -strict -v aumf Vrjm Fyo3 2>&1 | tee "reports/auval-${{ matrix.slug }}.txt"
-          exit ${PIPESTATUS[0]}
+          auval -strict -v aumf Vrjm Fyo3 > "reports/auval-${{ matrix.slug }}.txt" 2>&1
+          code=$?
+          tail -n 25 "reports/auval-${{ matrix.slug }}.txt"
+          grep -iE "FAIL|ERROR|WARNING" "reports/auval-${{ matrix.slug }}.txt" | head -20 | while read -r line; do echo "::error title=auval::$line"; done
+          echo "::notice title=auval::$(grep -E 'AU VALIDATION SUCCEEDED|FAILED' reports/auval-${{ matrix.slug }}.txt | head -1) (exit $code)"
+          exit $code
 
       - name: Zip
         shell: bash

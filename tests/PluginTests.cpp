@@ -653,13 +653,21 @@ int main (int argc, char** argv)
         for (float z : { 0.5f, 0.75f, 1.0f, 1.25f, 1.5f })
         {
             ve->setScale (z);
-            const bool ok = std::abs (ed->getWidth() - 1100 * z) <= 1.0f && std::abs (ed->getHeight() - 760 * z) <= 1.0f
-                         && std::abs (r.proc.editorScale.load() - z) < 0.01f;
-            const bool headless = Desktop::getInstance().getDisplays().getPrimaryDisplay() == nullptr;
-            if (headless)
-                testLog.add ("SKIP  zoom " + String (roundToInt (z * 100)) + " %: nema ekrana u test okruzenju (host ogranicava velicinu)");
-            else
-                check (ok, "zoom " + String (roundToInt (z * 100)) + " %: editor " + String (ed->getWidth()) + " x " + String (ed->getHeight()));
+            const auto* display = Desktop::getInstance().getDisplays().getPrimaryDisplay();
+            const String sizeText = String (ed->getWidth()) + " x " + String (ed->getHeight());
+            if (display == nullptr)
+            {
+                testLog.add ("SKIP  zoom " + String (roundToInt (z * 100)) + " %: nema ekrana u test okruzenju");
+                continue;
+            }
+            const bool exact = std::abs (ed->getWidth() - 1100 * z) <= 1.0f && std::abs (ed->getHeight() - 760 * z) <= 1.0f;
+            const bool fitsScreen = 1100 * z <= (float) display->userArea.getWidth() && 760 * z <= (float) display->userArea.getHeight();
+            const bool aspectOk = std::abs ((float) ed->getWidth() / (float) ed->getHeight() - 1100.0f / 760.0f) < 0.01f;
+            const bool scaleOk = std::abs (r.proc.editorScale.load() - (float) ed->getWidth() / 1100.0f) < 0.01f;
+            // ako ekran nije dovoljno velik, OS/host smanjuje prozor - tada provjeravamo proporcije i skalu
+            check ((exact || ! fitsScreen) && aspectOk && scaleOk,
+                   "zoom " + String (roundToInt (z * 100)) + " %: editor " + sizeText + (fitsScreen ? "" : " (ogranicen ekranom " + display->userArea.toString() + ")")
+                   + ", proporcije " + (aspectOk ? "ok" : "LOSE"));
         }
         Array<Rectangle<int>> boxes;
         bool inside = true, overlap = false;
